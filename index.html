@@ -6,11 +6,6 @@
 <title>Dia a Dia</title>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#07090B">
-<link rel="apple-touch-icon" href="icon.svg">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Dia a Dia">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
@@ -139,12 +134,9 @@ select.mini{width:auto;max-width:160px;padding:3px 8px;font-size:13px;border-rad
 <div id="toast" role="status" hidden></div>
 <input type="file" id="file-fin" accept=".csv,.ofx,.txt,text/csv,text/plain,*/*" hidden>
 <input type="file" id="file-bkp" accept=".json,application/json" hidden>
-
 <script>
 (function(){
 'use strict';
-
-/* ---------- utilidades ---------- */
 const $ = s => document.querySelector(s);
 const BRL = new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
 const brl = n => BRL.format(n);
@@ -163,18 +155,13 @@ const sum = a => a.reduce((s,x)=>s+(typeof x==='number'?x:x.amt),0);
 const norm = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
 const pct = (a,b) => b>0 ? Math.round(a/b*100)+'%' : '0%';
 const bar = (p,cls,col) => '<div class="bar '+(cls||'')+'"><i style="width:'+Math.min(100,Math.max(0,p*100))+'%'+(col?';background:'+col:'')+'"></i></div>';
-
-/* ---------- dados ---------- */
 const KEY = 'gestor-do-dia.v1';
 const blank = () => ({tx:[],catMap:{},cortavel:{},limites:{},metaSemanal:0,metaMensal:0,sinais:'auto',lastImport:[],workouts:[],treinoMeta:3,books:[],reads:[],leituraMeta:20,goals:[]});
 let S = blank();
 function load(){ try{ const r=localStorage.getItem(KEY); if(r) S=Object.assign(blank(),JSON.parse(r)); }catch(e){} }
 function save(){ try{ localStorage.setItem(KEY,JSON.stringify(S)); }catch(e){ toast('Não consegui salvar neste navegador. Exporte um backup.'); } }
 let toastT;
-function toast(m){ const t=$('#toast'); t.textContent=m; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>{t.hidden=true},3500); }
-
-/* ---------- categorias, cores e ícones ---------- */
-const CATS = {
+function toast(m){ const t=$('#toast'); t.textContent=m; t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>{t.hidden=true},3500); }const CATS = {
   'Mercado':{rx:/mercad|supermerc|atacad|carrefour|assai|pao de acucar|hortifruti|sacolao|acougue/,cut:false},
   'Delivery':{rx:/ifood|rappi|uber ?eats|delivery|ze delivery/,cut:true},
   'Restaurante':{rx:/restaur|lanchon|padaria|pizzaria|hamburg|burger|cafe|\bbar\b|sorvet|churrasc|mcdonald|subway/,cut:true},
@@ -214,8 +201,6 @@ function guess(desc,type){
   for(const c of CAT_NAMES){ if(CATS[c].rx && CATS[c].rx.test(n)) return c; }
   return 'Outros';
 }
-
-/* ---------- leitura de extrato ---------- */
 function parseMoney(s){
   s=String(s).trim().replace(/[R$\s"]/g,''); if(!s) return NaN;
   let neg=false;
@@ -295,4 +280,416 @@ function parseCSVStatement(text){
     if(/^saldo/.test(norm(desc))) continue;
     out.push({date:date,amt:amt,desc:desc});
   }
-  r
+  return out;
+}function parseOFX(text){
+  const out=[];
+  text.split(/<STMTTRN>/i).slice(1).forEach(b=>{
+    const g=t=>{ const m=b.match(new RegExp('<'+t+'>([^<\\r\\n]*)','i')); return m?m[1].trim():''; };
+    const date=parseDate(g('DTPOSTED')); const amt=parseFloat(g('TRNAMT').replace(',','.'));
+    const desc=g('MEMO')||g('NAME')||'Sem descrição';
+    if(date&&!isNaN(amt)&&amt!==0) out.push({date:date,amt:amt,desc:desc});
+  });
+  return out;
+}
+function importRows(rows,ofx){
+  let list=rows;
+  if(!ofx){
+    const pos=list.filter(r=>r.amt>0).length, neg=list.filter(r=>r.amt<0).length;
+    const flip = S.sinais==='pos' ? true : S.sinais==='neg' ? false : (neg>0 && pos>neg*2);
+    if(flip) list=list.map(r=>({date:r.date,desc:r.desc,amt:-r.amt}));
+  }
+  const anyNeg=list.some(r=>r.amt<0);
+  const have=new Set(S.tx.map(t=>t.key)); const seen={};
+  let added=0,dup=0,maxDate=''; const ids=[];
+  list.forEach(r=>{
+    const isOut = ofx ? r.amt<0 : (anyNeg ? r.amt<0 : true);
+    const type=isOut?'out':'in';
+    const base=r.date+'|'+norm(r.desc)+'|'+Math.abs(r.amt).toFixed(2)+'|'+type;
+    seen[base]=(seen[base]||0)+1; const key=base+'#'+seen[base];
+    if(have.has(key)){dup++;return;}
+    const t={id:uid(),date:r.date,desc:r.desc,amt:Math.abs(r.amt),type:type,cat:guess(r.desc,type),key:key};
+    S.tx.push(t); ids.push(t.id); added++; if(t.date>maxDate) maxDate=t.date;
+  });
+  S.lastImport=ids; save();
+  if(maxDate) V.ref=maxDate;
+  toast(added+' lançamentos importados'+(dup?', '+dup+' já existiam':'')+'.');
+  render();
+}
+function readFile(file,cb){
+  const fr=new FileReader();
+  fr.onload=()=>{
+    const buf=fr.result; let text;
+    try{ text=new TextDecoder('utf-8',{fatal:true}).decode(buf); }catch(e){ text=new TextDecoder('windows-1252').decode(buf); }
+    cb(text);
+  };
+  fr.onerror=()=>toast('Não consegui ler o arquivo.');
+  fr.readAsArrayBuffer(file);
+}
+function period(per,ref){
+  if(per==='mes'){ const d=parseISO(ref); return {s:iso(new Date(d.getFullYear(),d.getMonth(),1)),e:iso(new Date(d.getFullYear(),d.getMonth()+1,0))}; }
+  const s=weekStart(ref); return {s:s,e:addDays(s,6)};
+}
+function shift(per,ref,n){
+  if(per==='mes'){ const d=parseISO(ref); return iso(new Date(d.getFullYear(),d.getMonth()+n,1)); }
+  return addDays(ref,7*n);
+}
+function pdata(per,ref){
+  const p=period(per,ref), list=S.tx.filter(t=>t.date>=p.s&&t.date<=p.e);
+  return {s:p.s,e:p.e,list:list,out:list.filter(t=>t.type==='out'),inc:list.filter(t=>t.type==='in')};
+}
+function byCat(list){ const o={}; list.forEach(t=>{o[t.cat]=(o[t.cat]||0)+t.amt;}); return o; }
+function streak(set){
+  let d=today(); if(!set.has(d)) d=addDays(d,-1);
+  let n=0; while(set.has(d)){n++; d=addDays(d,-1);} return n;
+}
+function limitAlerts(){
+  const cw=byCat(pdata('mes',today()).out), res=[];
+  Object.keys(S.limites).forEach(c=>{
+    const lim=S.limites[c]; if(!(lim>0)) return; const v=cw[c]||0;
+    if(v>=lim) res.push({c:c,v:v,lim:lim,over:true}); else if(v>=lim*0.8) res.push({c:c,v:v,lim:lim,over:false});
+  });
+  return res;
+}
+const alertHtml = a => '<div class="alert '+(a.over?'over':'warn')+'">'+(a.over?esc(a.c)+' passou do limite do mês: '+brl(a.v)+' de '+brl(a.lim)+'.':esc(a.c)+' chegou a '+pct(a.v,a.lim)+' do limite do mês ('+brl(a.v)+' de '+brl(a.lim)+').')+'</div>';
+function insights(pd,prev,per){
+  const out=pd.out, total=sum(out), tips=[];
+  if(!out.length) return tips;
+  const cutT=sum(out.filter(t=>isCut(t.cat)));
+  if(cutT>0){
+    const s=cutT*0.3;
+    tips.push({t:'Gastos cortáveis: '+brl(cutT),x:pct(cutT,total)+' do que você gastou. Cortando 30% você economiza '+brl(s)+(per==='mes'?' por mês, perto de '+brl(s*12)+' por ano.':' por semana, perto de '+brl(s*52/12)+' por mês.')});
+  }
+  const g={}; out.forEach(t=>{ const k=mkey(t.desc); (g[k]=g[k]||{n:0,s:0,name:t.desc}).n++; g[k].s+=t.amt; });
+  const rep=Object.values(g).filter(x=>x.n>=3).sort((a,b)=>b.s-a.s).slice(0,3);
+  if(rep.length) tips.push({t:'Compras que se repetem',x:rep.map(x=>x.name.slice(0,26)+' '+x.n+'x, '+brl(x.s)).join(' · ')});
+  const cw=byCat(out), cp=byCat(prev.out), th=per==='mes'?100:30;
+  let jump=null; Object.keys(cw).forEach(c=>{ const d=cw[c]-(cp[c]||0); if(d>=th&&(!jump||d>jump.d)) jump={c:c,d:d}; });
+  if(jump) tips.push({t:jump.c+' subiu '+brl(jump.d),x:'Em relação ao período anterior. Vale olhar esses lançamentos primeiro.'});
+  const small=out.filter(t=>t.amt<25);
+  if(small.length>=(per==='mes'?8:4)) tips.push({t:small.length+' compras abaixo de R$ 25',x:'Somam '+brl(sum(small))+'. Gastos pequenos passam despercebidos e acumulam.'});
+  const top=out.slice().sort((a,b)=>b.amt-a.amt).slice(0,3);
+  tips.push({t:'Maiores gastos',x:top.map(t=>t.desc.slice(0,24)+' '+brl(t.amt)).join(' · ')});
+  return tips;
+}
+function ring(p,col,size,sw,inner,fs){
+  const r=(100-sw)/2-2, C=2*Math.PI*r, pp=Math.min(1,Math.max(0,p));
+  return '<svg viewBox="0 0 100 100" style="width:'+size+'px;height:'+size+'px" role="img" aria-label="'+esc(inner)+'">'+
+    '<circle cx="50" cy="50" r="'+r+'" fill="none" style="stroke:var(--card2)" stroke-width="'+sw+'"/>'+
+    (pp>0?'<circle cx="50" cy="50" r="'+r+'" fill="none" style="stroke:'+col+'" stroke-width="'+sw+'" stroke-linecap="round" stroke-dasharray="'+(C*pp).toFixed(2)+' '+C.toFixed(2)+'" transform="rotate(-90 50 50)"/>':'')+
+    '<text x="50" y="'+(50+fs*0.35).toFixed(1)+'" text-anchor="middle" style="fill:var(--ink);font-size:'+fs+'px;font-weight:700">'+esc(inner)+'</text></svg>';
+}
+function donut(cw,cats,total,label){
+  const R=78, C=2*Math.PI*R; let acc=0;
+  let s='<svg viewBox="0 0 200 200" role="img" aria-label="Gastos por categoria">'+
+    '<circle cx="100" cy="100" r="'+R+'" fill="none" style="stroke:var(--card2)" stroke-width="14"/>';
+  cats.forEach(c=>{
+    const share=cw[c]/total, len=Math.max(0.1,share*C-20);
+    s+='<circle cx="100" cy="100" r="'+R+'" fill="none" stroke="'+CCOL[c]+'" stroke-width="14" stroke-linecap="round" stroke-dasharray="'+len.toFixed(2)+' '+(C-len).toFixed(2)+'" stroke-dashoffset="'+(-(acc+10)).toFixed(2)+'" transform="rotate(-90 100 100)"/>';
+    acc+=share*C;
+  });
+  return s+'<text x="100" y="104" text-anchor="middle" style="fill:var(--ink);font-size:28px;font-weight:700">'+esc(brlS(total))+'</text>'+
+    '<text x="100" y="124" text-anchor="middle" style="fill:var(--muted);font-size:11px">'+esc(label)+'</text></svg>';
+}
+function bubbles(cw,cats,total){
+  const W=320,H=220, max=Math.max.apply(null,cats.map(c=>cw[c])), placed=[];
+  cats.forEach(c=>{
+    let r=Math.max(16,80*Math.sqrt(cw[c]/max)), pos=null;
+    while(!pos&&r>=12){
+      for(let k=0;k<2500&&!pos;k++){
+        const a=k*0.5, d=k*0.3, x=W/2+Math.cos(a)*d*1.5, y=H/2+Math.sin(a)*d;
+        if(x-r<2||x+r>W-2||y-r<2||y+r>H-2) continue;
+        if(placed.every(p=>Math.hypot(p.x-x,p.y-y)>=p.r+r+3)) pos={x:x,y:y};
+      }
+      if(!pos) r*=0.85;
+    }
+    if(pos) placed.push({c:c,r:r,x:pos.x,y:pos.y});
+  });
+  let s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Gastos por categoria em bolhas">';
+  placed.forEach(p=>{
+    const col=CCOL[p.c];
+    s+='<circle cx="'+p.x.toFixed(1)+'" cy="'+p.y.toFixed(1)+'" r="'+p.r.toFixed(1)+'" fill="'+col+'" fill-opacity=".28" stroke="'+col+'" stroke-opacity=".7"/>';
+    if(p.r>=28) s+='<g transform="translate('+(p.x-9).toFixed(1)+','+(p.y-24).toFixed(1)+') scale(.75)" style="stroke:'+col+';fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round">'+ICON[p.c]+'</g>';
+    if(p.r>=18) s+='<text x="'+p.x.toFixed(1)+'" y="'+(p.y+(p.r>=28?14:4)).toFixed(1)+'" text-anchor="middle" style="fill:'+col+';font-size:12px;font-weight:700">'+Math.round(cw[p.c]/total*100)+'%</text>';
+  });
+  return s+'</svg>';
+}
+function barChart(vals,labels,color,hl,fmt){
+  const W=320,H=130,pb=18,pt=16,n=vals.length,gap=n>10?5:8, bw=(W-gap*(n+1))/n, max=Math.max.apply(null,vals.concat([1]));
+  let s='<svg viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Gráfico de barras"><line x1="0" y1="'+(H-pb)+'" x2="'+W+'" y2="'+(H-pb)+'" style="stroke:var(--line)"/>';
+  vals.forEach((v,i)=>{
+    const h=(H-pb-pt)*v/max, x=gap+i*(bw+gap), y=H-pb-h;
+    s+='<rect x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+Math.max(h,v>0?2:0).toFixed(1)+'" rx="5" fill="'+color+'" fill-opacity="'+(i===hl?1:0.5)+'"/>';
+    if(i===hl&&v>0) s+='<text x="'+(x+bw/2).toFixed(1)+'" y="'+(y-4).toFixed(1)+'" text-anchor="middle" style="fill:var(--ink);font-size:10px;font-weight:700">'+esc(fmt?fmt(v):v)+'</text>';
+    s+='<text x="'+(x+bw/2).toFixed(1)+'" y="'+(H-4)+'" text-anchor="middle" style="fill:var(--muted);font-size:9px">'+esc(labels[i])+'</text>';
+  });
+  return s+'</svg>';
+}
+const seg = (opts,cur,act) => '<div class="seg" role="group">'+opts.map(o=>'<button data-act="'+act+'" data-v="'+o[0]+'" aria-pressed="'+(o[0]===cur)+'">'+o[1]+'</button>').join('')+'</div>';
+const TREINOS=['Musculação','Corrida','Caminhada','Bicicleta','Futebol','Natação','Yoga','Outro'];
+const readOf = id => sum(S.reads.filter(r=>r.book===id).map(r=>r.pages));
+function formTreino(p,withDate){
+  return '<form data-form="treino" class="row">'+
+    (withDate?'<label for="'+p+'-d">Data<input id="'+p+'-d" name="date" type="date" value="'+today()+'"></label>':'')+
+    '<label for="'+p+'-t">Tipo<select id="'+p+'-t" name="type">'+TREINOS.map(x=>'<option>'+x+'</option>').join('')+'</select></label>'+
+    '<label for="'+p+'-m">Minutos<input id="'+p+'-m" name="min" type="number" inputmode="numeric" min="1" max="600" placeholder="45" required></label>'+
+    '<button class="btn primary" type="submit">Registrar</button></form>';
+}
+function formLeitura(p,withDate){
+  const open=S.books.filter(b=>readOf(b.id)<b.pages);
+  if(!open.length) return '<p class="muted">Cadastre um livro na aba Leitura para registrar páginas.</p>';
+  return '<form data-form="leitura" class="row">'+
+    (withDate?'<label for="'+p+'-d">Data<input id="'+p+'-d" name="date" type="date" value="'+today()+'"></label>':'')+
+    '<label for="'+p+'-b">Livro<select id="'+p+'-b" name="book">'+open.map(b=>'<option value="'+esc(b.id)+'">'+esc(b.title)+'</option>').join('')+'</select></label>'+
+    '<label for="'+p+'-p">Páginas lidas<input id="'+p+'-p" name="pages" type="number" inputmode="numeric" min="1" max="2000" placeholder="20" required></label>'+
+    '<button class="btn primary" type="submit">Registrar</button></form>';
+}
+const AREAS={fin:['Finanças','var(--fin)'],trn:['Treino','var(--trn)'],lei:['Leitura','var(--lei)'],out:['Outro','var(--ink)']};
+function goalVal(g,v){ return g.un==='R$' ? brl(v) : (Math.round(v*100)/100).toLocaleString('pt-BR')+(g.un?' '+g.un:''); }
+function goalInfo(g){
+  const p=g.alvo>0?g.atual/g.alvo:0; let txt='';
+  if(g.atual>=g.alvo) txt='Concluído';
+  else if(g.prazo){
+    const dias=Math.ceil((parseISO(g.prazo)-parseISO(today()))/86400000);
+    if(dias<0) txt='O prazo passou em '+fmtDay(g.prazo);
+    else{ txt='Faltam '+dias+' dia'+(dias===1?'':'s'); if(dias>=7) txt+=' · ritmo de '+goalVal(g,(g.alvo-g.atual)/(dias/7))+' por semana'; }
+  }
+  return {p:p,txt:txt};
+}
+const V = {tab:'hoje',per:'sem',ref:today(),chart:'rosca',all:false};
+function vHoje(){
+  const t=today(), ws=weekStart(t), we=addDays(ws,6), w=pdata('sem',t);
+  const gasto=sum(w.out), meta=S.metaSemanal;
+  const dias=new Set(S.workouts.filter(x=>x.date>=ws&&x.date<=we).map(x=>x.date)).size;
+  const hojeT=S.workouts.filter(x=>x.date===t);
+  const pg=sum(S.reads.filter(r=>r.date===t).map(r=>r.pages));
+  const h=new Date().getHours(), saud=h<12?'Bom dia':h<18?'Boa tarde':'Boa noite';
+  const dataTxt=new Date().toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'});
+  const al=limitAlerts();
+  const pf=meta?gasto/meta:0;
+  return '<section class="hero"><p class="eyebrow">'+esc(dataTxt)+'</p><h1>'+saud+'</h1>'+
+    '<div class="rings">'+
+      '<div class="rg">'+ring(pf,pf>1?'var(--bad)':'var(--fin)',104,9,brlS(gasto),meta||gasto?12:12)+'<b>Gasto da semana</b><span>'+(meta?'meta '+brlS(meta):'sem meta')+'</span></div>'+
+      '<div class="rg">'+ring(dias/Math.max(1,S.treinoMeta),'var(--trn)',104,9,dias+'/'+S.treinoMeta,20)+'<b>Treinos</b><span>'+(hojeT.length?'hoje: '+esc(hojeT[0].type):'na semana')+'</span></div>'+
+      '<div class="rg">'+ring(pg/Math.max(1,S.leituraMeta),'var(--lei)',104,9,String(pg),22)+'<b>Páginas hoje</b><span>meta '+S.leituraMeta+'</span></div>'+
+    '</div></section>'+
+    al.map(alertHtml).join('')+
+    (S.goals.length?'<section><h2 class="sh">Objetivos</h2><div class="card">'+S.goals.slice(0,3).map(g=>{const i=goalInfo(g);return '<div class="blk"><div class="blk-h"><b>'+esc(g.title)+'</b><span class="muted">'+Math.round(Math.min(1,i.p)*100)+'%</span></div>'+bar(i.p,'',AREAS[g.area][1])+'<p class="muted">'+goalVal(g,g.atual)+' de '+goalVal(g,g.alvo)+(i.txt?' · '+esc(i.txt):'')+'</p></div>';}).join('')+'</div></section>':'')+
+    '<section class="card"><div class="blk"><details><summary>Registrar treino de hoje</summary>'+formTreino('h-t',false)+'</details></div>'+
+    '<div class="blk"><details><summary>Registrar leitura de hoje</summary>'+formLeitura('h-l',false)+'</details></div></section>'+
+    (S.tx.length?'':'<section class="card"><div class="blk"><h2>Finanças</h2><p class="muted">Importe o extrato na aba Finanças para ver seus gastos por categoria.</p></div></section>')+
+    '<section class="card"><div class="blk"><h2>Backup dos dados</h2><p class="muted">Seus dados ficam só neste aparelho. Exporte de vez em quando.</p>'+
+    '<div class="row"><button class="btn" data-act="expBkp">Exportar arquivo</button><button class="btn" data-act="copyBkp">Copiar texto</button><button class="btn" data-act="impBkp">Importar backup</button></div></div></section>';
+}
+function vFin(){
+  const per=V.per, pd=pdata(per,V.ref), prev=pdata(per,shift(per,V.ref,-1));
+  const total=sum(pd.out), prevT=sum(prev.out), inc=sum(pd.inc);
+  const atEnd=pd.s>=period(per,today()).s, mes=per==='mes';
+  const label=mes?parseISO(pd.s).toLocaleDateString('pt-BR',{month:'long',year:'numeric'}):fmtDay(pd.s)+' a '+fmtDay(pd.e);
+  const head='<section style="display:flex;flex-direction:column;gap:12px">'+seg([['sem','Semana'],['mes','Mês']],per,'per')+
+    '<div class="wk"><button class="btn" data-act="nav" data-d="-1" aria-label="Período anterior">&lsaquo;</button><b>'+esc(label)+'</b>'+
+    '<button class="btn" data-act="nav" data-d="1" aria-label="Próximo período"'+(atEnd?' disabled':'')+'>&rsaquo;</button></div></section>';
+  const meta=mes?S.metaMensal:S.metaSemanal;
+  const importer='<section class="card"><div class="blk"><h2>Extrato</h2>'+
+    '<p class="muted">Baixe o extrato da semana no app do banco (CSV ou OFX) e importe aqui. Lançamentos repetidos são ignorados.</p>'+
+    '<label for="sinais">Como o banco mostra seus gastos<select id="sinais" data-chg="sinais"><option value="auto"'+(S.sinais==='auto'?' selected':'')+'>Detectar sozinho</option><option value="neg"'+(S.sinais==='neg'?' selected':'')+'>Gastos negativos (conta)</option><option value="pos"'+(S.sinais==='pos'?' selected':'')+'>Gastos positivos (fatura)</option></select></label>'+
+    '<div class="row"><button class="btn primary" data-act="impFin">Importar extrato</button>'+
+    (S.lastImport&&S.lastImport.length?'<button class="btn" data-act="undoImp">Desfazer última importação</button>':'')+'</div>'+
+    '<details><summary>Lançar manualmente</summary><form data-form="tx" class="row">'+
+      '<label for="tx-d">Data<input id="tx-d" name="date" type="date" value="'+today()+'"></label>'+
+      '<label for="tx-n">Descrição<input id="tx-n" name="desc" type="text" placeholder="Padaria" required></label>'+
+      '<label for="tx-v">Valor (R$)<input id="tx-v" name="amt" type="text" inputmode="decimal" placeholder="25,90" required></label>'+
+      '<button class="btn primary" type="submit">Adicionar</button></form></details></div></section>';
+  const limites='<section class="card"><div class="blk"><details><summary>Metas e limites de gasto</summary>'+
+    '<div class="grid2"><label for="metaS">Meta por semana (R$)<input id="metaS" data-chg="metaS" type="text" inputmode="decimal" value="'+(S.metaSemanal||'')+'" placeholder="0"></label>'+
+    '<label for="metaM">Meta por mês (R$)<input id="metaM" data-chg="metaM" type="text" inputmode="decimal" value="'+(S.metaMensal||'')+'" placeholder="0"></label></div>'+
+    '<p class="muted" style="margin:12px 0 8px">Limite mensal por categoria. O app avisa na tela Hoje quando você chegar a 80%.</p>'+
+    '<div class="grid2">'+CAT_NAMES.filter(c=>c!=='Outros'&&c!=='Pix e transferências').map(c=>'<label for="lim-'+CAT_NAMES.indexOf(c)+'">'+esc(c)+'<input id="lim-'+CAT_NAMES.indexOf(c)+'" data-chg="limite" data-cat="'+esc(c)+'" type="text" inputmode="decimal" value="'+(S.limites[c]||'')+'" placeholder="sem limite"></label>').join('')+'</div></details></div></section>';
+  if(!S.tx.length) return head+importer+limites;
+  const delta=total-prevT;
+  const summary='<section class="card"><div class="blk"><h2>Gastos '+(mes?'no mês':'na semana')+'</h2><p class="big">'+brl(total)+'</p>'+
+    '<p class="muted">'+(prevT>0?'<span class="delta '+(delta>0?'up':'down')+'">'+(delta>0?'+':'-')+brl(Math.abs(delta))+'</span> em relação ao período anterior · ':'')+'entrou '+brl(inc)+'</p>'+
+    (meta?bar(total/meta,total>meta?'bad':'','var(--fin)')+'<p class="muted">'+Math.round(total/meta*100)+'% da meta de '+brl(meta)+'</p>':'')+'</div></section>';
+  const cw=byCat(pd.out), cats=Object.keys(cw).sort((a,b)=>cw[b]-cw[a]);
+  const chartCard=cats.length?'<section class="card"><div class="blk">'+seg([['rosca','Rosca'],['bolhas','Bolhas']],V.chart,'chart')+
+    '<div class="chart">'+(V.chart==='rosca'?donut(cw,cats,total,mes?'gastos no mês':'gastos na semana'):bubbles(cw,cats,total))+'</div></div>'+
+    cats.map(c=>{ const lim=mes?S.limites[c]:0;
+      return '<div class="cr">'+ci(c)+'<div><div class="n">'+esc(c)+'</div><div class="p">'+pct(cw[c],total)+
+        '<button class="chip'+(isCut(c)?' on':'')+'" data-act="cut" data-cat="'+esc(c)+'" aria-pressed="'+isCut(c)+'">cortável</button></div></div>'+
+        '<div class="v">'+brl(cw[c])+'</div>'+
+        (lim>0?'<div class="lim">'+bar(cw[c]/lim,cw[c]>lim?'bad':'',CCOL[c])+'<span>'+pct(cw[c],lim)+' do limite de '+brl(lim)+'</span></div>':'')+'</div>';
+    }).join('')+'</section>':'';
+  const n=mes?6:8, vals=[], labs=[];
+  for(let k=n-1;k>=0;k--){ const q=pdata(per,shift(per,V.ref,-k)); vals.push(sum(q.out)); const d=parseISO(q.s); labs.push(mes?MES[d.getMonth()]:pad(d.getDate())+'/'+pad(d.getMonth()+1)); }
+  const evo='<section class="card"><div class="blk"><h2>Evolução dos gastos</h2><div class="chart wide">'+barChart(vals,labs,'var(--fin)',n-1,brlS)+'</div></div></section>';
+  const al=mes&&atEnd?limitAlerts():[];
+  const tips=insights(pd,prev,per);
+  const tipsHtml='<section><h2 class="sh">Onde dá pra economizar</h2><div class="card">'+
+    (tips.length?'<ul class="tips">'+tips.map(t=>'<li><strong>'+esc(t.t)+'</strong><span>'+esc(t.x)+'</span></li>').join('')+'</ul>':'<p class="empty">Sem gastos neste período. Use as setas para ver outros.</p>')+'</div></section>';
+  const sorted=pd.list.slice().sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:b.amt-a.amt);
+  const shown=V.all?sorted:sorted.slice(0,30);
+  const txHtml='<section><h2 class="sh">Lançamentos ('+sorted.length+')</h2><div class="card">'+
+    (shown.length?shown.map(t=>{
+      const opts=(t.type==='in'?['Renda','Outros']:CAT_NAMES).map(c=>'<option'+(c===t.cat?' selected':'')+'>'+esc(c)+'</option>').join('');
+      return '<div class="tx">'+ci(t.cat)+'<b>'+esc(t.desc)+'</b><span class="a '+t.type+'">'+(t.type==='in'?'+':'')+brl(t.amt)+'</span>'+
+        '<div class="m"><span>'+fmtDay(t.date)+'</span><select class="mini" data-chg="cat" data-id="'+esc(t.id)+'" aria-label="Categoria">'+opts+'</select></div>'+
+        '<div class="x"><button class="link bad" data-act="delTx" data-id="'+esc(t.id)+'">Apagar</button></div></div>';
+    }).join(''):'<p class="empty">Nenhum lançamento neste período.</p>')+
+    (sorted.length>30&&!V.all?'<div class="blk"><button class="link" data-act="showAll">Mostrar todos</button></div>':'')+'</div></section>';
+  return head+summary+al.map(alertHtml).join('')+chartCard+evo+tipsHtml+txHtml+importer+limites;
+}
+function vTreino(){
+  const t=today(), ws=weekStart(t), days=[0,1,2,3,4,5,6].map(i=>addDays(ws,i));
+  const set=new Set(S.workouts.map(x=>x.date));
+  const done=days.filter(d=>set.has(d)).length;
+  const dayMin=days.map(d=>sum(S.workouts.filter(x=>x.date===d).map(x=>x.min)));
+  const mins=sum(dayMin);
+  const L=['S','T','Q','Q','S','S','D'];
+  const wv=[], wl=[];
+  for(let k=7;k>=0;k--){ const s=addDays(ws,-7*k); let c=0; for(let i=0;i<7;i++){ if(set.has(addDays(s,i))) c++; } wv.push(c); const d=parseISO(s); wl.push(pad(d.getDate())+'/'+pad(d.getMonth()+1)); }
+  const recent=S.workouts.slice().sort((a,b)=>a.date<b.date?1:-1).slice(0,15);
+  return '<section><h1>Treino</h1></section>'+
+  '<section class="card"><div class="blk" style="flex-direction:row;align-items:center;gap:18px">'+ring(done/Math.max(1,S.treinoMeta),'var(--trn)',120,9,done+'/'+S.treinoMeta,22)+
+    '<div style="display:flex;flex-direction:column;gap:4px;min-width:0"><h2>Esta semana</h2><p class="big">'+mins+' <small>min</small></p><p class="muted">Sequência: '+streak(set)+' dia'+(streak(set)===1?'':'s')+'</p></div></div>'+
+  '<div class="blk"><div class="dots">'+days.map((d,i)=>'<div class="dot'+(set.has(d)?' on':'')+(d===t?' today':'')+'"><i></i>'+L[i]+'</div>').join('')+'</div>'+
+    '<label for="tmeta">Meta de dias por semana<select id="tmeta" data-chg="tmeta">'+[1,2,3,4,5,6,7].map(n=>'<option'+(n===S.treinoMeta?' selected':'')+'>'+n+'</option>').join('')+'</select></label></div></section>'+
+  '<section class="card"><div class="blk"><h2>Minutos por dia</h2><div class="chart wide">'+barChart(dayMin,L,'var(--trn)',days.indexOf(t),v=>v+' min')+'</div></div>'+
+  '<div class="blk"><h2>Dias treinados por semana</h2><div class="chart wide">'+barChart(wv,wl,'var(--trn)',7,v=>v+' d')+'</div></div></section>'+
+  '<section class="card"><div class="blk"><h2>Registrar treino</h2>'+formTreino('t-t',true)+'</div></section>'+
+  '<section><h2 class="sh">Últimos treinos</h2><div class="card">'+
+    (recent.length?recent.map(x=>'<div class="list-row"><div><b>'+esc(x.type)+'</b> <span class="muted">'+x.min+' min</span><div class="muted">'+fmtDay(x.date)+'</div></div><button class="link bad" data-act="delW" data-id="'+esc(x.id)+'">Apagar</button></div>').join(''):'<p class="empty">Nenhum treino registrado ainda.</p>')+'</div></section>';
+}
+function vLeitura(){
+  const t=today(), ws=weekStart(t), we=addDays(ws,6);
+  const pg=sum(S.reads.filter(r=>r.date===t).map(r=>r.pages));
+  const sem=sum(S.reads.filter(r=>r.date>=ws&&r.date<=we).map(r=>r.pages));
+  const set=new Set(S.reads.map(r=>r.date));
+  const vals=[], labs=[];
+  for(let k=13;k>=0;k--){ const d=addDays(t,-k); vals.push(sum(S.reads.filter(r=>r.date===d).map(r=>r.pages))); labs.push(String(parseISO(d).getDate())); }
+  const bk=S.books.map(b=>({b:b,r:readOf(b.id)}));
+  return '<section><h1>Leitura</h1></section>'+
+  '<section class="card"><div class="blk" style="flex-direction:row;align-items:center;gap:18px">'+ring(pg/Math.max(1,S.leituraMeta),'var(--lei)',120,9,String(pg),26)+
+    '<div style="display:flex;flex-direction:column;gap:4px;min-width:0"><h2>Hoje</h2><p class="big">'+pg+' <small>de '+S.leituraMeta+' pág.</small></p><p class="muted">'+sem+' na semana · sequência de '+streak(set)+' dia'+(streak(set)===1?'':'s')+'</p></div></div>'+
+  '<div class="blk"><label for="lmeta">Meta de páginas por dia<input id="lmeta" data-chg="lmeta" type="number" inputmode="numeric" min="1" value="'+S.leituraMeta+'"></label></div></section>'+
+  '<section class="card"><div class="blk"><h2>Páginas nos últimos 14 dias</h2><div class="chart wide">'+barChart(vals,labs,'var(--lei)',13,v=>v+' pág.')+'</div></div></section>'+
+  '<section class="card"><div class="blk"><h2>Registrar leitura</h2>'+formLeitura('l-l',true)+'</div></section>'+
+  '<section><h2 class="sh">Livros</h2><div class="card">'+
+    (bk.length?bk.map(x=>'<div class="list-row"><div style="flex:1;display:flex;flex-direction:column;gap:6px"><b>'+esc(x.b.title)+'</b><span class="muted">'+Math.min(x.r,x.b.pages)+' de '+x.b.pages+' páginas'+(x.r>=x.b.pages?' · terminado':'')+'</span>'+bar(x.r/x.b.pages,'','var(--lei)')+'</div><button class="link bad" data-act="delBook" data-id="'+esc(x.b.id)+'">Apagar</button></div>').join(''):'<p class="empty">Nenhum livro cadastrado.</p>')+
+    '<div class="blk" style="border-top:1px solid var(--line)"><details'+(bk.length?'':' open')+'><summary>Adicionar livro</summary>'+
+    '<form data-form="livro" class="row"><label for="bk-t">Título<input id="bk-t" name="title" type="text" required></label>'+
+    '<label for="bk-p">Total de páginas<input id="bk-p" name="pages" type="number" inputmode="numeric" min="1" required></label>'+
+    '<button class="btn primary" type="submit">Adicionar</button></form></details></div></div></section>';
+}
+function vMetas(){
+  const list=S.goals;
+  return '<section><h1>Metas</h1><p class="muted" style="margin-top:6px">Objetivos maiores, com prazo, que você acompanha aos poucos.</p></section>'+
+  (list.length?'<section class="card">'+list.map(g=>{ const i=goalInfo(g), col=AREAS[g.area][1];
+    return '<div class="goal">'+ring(i.p,col,84,9,Math.round(Math.min(1,i.p)*100)+'%',20)+
+      '<div class="info"><b>'+esc(g.title)+'</b><span class="muted">'+goalVal(g,g.atual)+' de '+goalVal(g,g.alvo)+'</span>'+(i.txt?'<span class="muted">'+esc(i.txt)+'</span>':'')+'<span class="muted">'+AREAS[g.area][0]+'</span></div>'+
+      '<form data-form="somar" class="row"><input type="hidden" name="id" value="'+esc(g.id)+'"><label for="inc-'+esc(g.id)+'">Somar ao progresso<input id="inc-'+esc(g.id)+'" name="inc" type="text" inputmode="decimal" placeholder="50" required></label>'+
+      '<button class="btn" type="submit">Somar</button><button class="btn" type="button" data-act="delGoal" data-id="'+esc(g.id)+'">Apagar</button></form></div>';
+  }).join('')+'</section>':'<section class="card"><p class="empty">Nenhum objetivo ainda. Crie o primeiro abaixo, por exemplo "Juntar R$ 2.000" ou "Ler 12 livros".</p></section>')+
+  '<section class="card"><div class="blk"><details'+(list.length?'':' open')+'><summary>Novo objetivo</summary>'+
+    '<form data-form="meta" style="display:flex;flex-direction:column;gap:10px">'+
+    '<label for="g-t">Nome<input id="g-t" name="title" type="text" placeholder="Reserva de emergência" required></label>'+
+    '<div class="grid2"><label for="g-a">Área<select id="g-a" name="area"><option value="fin">Finanças</option><option value="trn">Treino</option><option value="lei">Leitura</option><option value="out">Outro</option></select></label>'+
+    '<label for="g-u">Unidade<input id="g-u" name="un" type="text" placeholder="R$, km, livros" value="R$"></label></div>'+
+    '<div class="grid2"><label for="g-v">Valor da meta<input id="g-v" name="alvo" type="text" inputmode="decimal" placeholder="2000" required></label>'+
+    '<label for="g-c">Já tenho<input id="g-c" name="atual" type="text" inputmode="decimal" placeholder="0"></label></div>'+
+    '<label for="g-d">Prazo (opcional)<input id="g-d" name="prazo" type="date"></label>'+
+    '<button class="btn primary" type="submit">Criar objetivo</button></form></details></div></section>';
+}
+function render(){
+  const f={hoje:vHoje,fin:vFin,treino:vTreino,leitura:vLeitura,metas:vMetas}[V.tab];
+  $('#view').innerHTML=f();
+  document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-current',b.dataset.v===V.tab?'page':'false'));
+}
+const FORMS={
+  treino(fd){ const m=parseInt(fd.get('min'),10); if(!m) return;
+    S.workouts.push({id:uid(),date:fd.get('date')||today(),type:fd.get('type'),min:m}); save(); toast('Treino registrado.'); render(); },
+  leitura(fd){ const p=parseInt(fd.get('pages'),10); if(!p) return;
+    S.reads.push({id:uid(),date:fd.get('date')||today(),book:fd.get('book'),pages:p}); save(); toast('Leitura registrada.'); render(); },
+  livro(fd){ const p=parseInt(fd.get('pages'),10), t=String(fd.get('title')||'').trim(); if(!p||!t) return;
+    S.books.push({id:uid(),title:t,pages:p}); save(); toast('Livro adicionado.'); render(); },
+  tx(fd){ const a=parseMoney(fd.get('amt')); const d=String(fd.get('desc')||'').trim();
+    if(isNaN(a)||a===0||!d){ toast('Confira a descrição e o valor.'); return; }
+    const date=fd.get('date')||today();
+    S.tx.push({id:uid(),date:date,desc:d,amt:Math.abs(a),type:'out',cat:guess(d,'out'),key:'m|'+uid()});
+    V.ref=date; save(); toast('Lançamento adicionado.'); render(); },
+  meta(fd){ const t=String(fd.get('title')||'').trim(), alvo=parseMoney(fd.get('alvo'));
+    if(!t||isNaN(alvo)||alvo<=0){ toast('Confira o nome e o valor da meta.'); return; }
+    let at=parseMoney(fd.get('atual')); if(isNaN(at)) at=0;
+    S.goals.push({id:uid(),title:t,area:fd.get('area'),alvo:alvo,atual:at,un:String(fd.get('un')||'').trim(),prazo:fd.get('prazo')||''});
+    save(); toast('Objetivo criado.'); render(); },
+  somar(fd){ const g=S.goals.find(x=>x.id===fd.get('id')), v=parseMoney(fd.get('inc'));
+    if(!g||isNaN(v)){ toast('Digite um número.'); return; }
+    g.atual=Math.round((g.atual+v)*100)/100; save(); render(); }
+};
+document.addEventListener('submit',e=>{
+  const f=e.target.closest('form[data-form]'); if(!f) return;
+  e.preventDefault(); FORMS[f.dataset.form](new FormData(f));
+});
+function backupText(){ return JSON.stringify(S); }
+const ACT={
+  tab(el){ V.tab=el.dataset.v; V.all=false; window.scrollTo(0,0); render(); },
+  per(el){ V.per=el.dataset.v; V.all=false; render(); },
+  chart(el){ V.chart=el.dataset.v; render(); },
+  nav(el){ const n=shift(V.per,V.ref,parseInt(el.dataset.d,10)); if(period(V.per,n).s<=period(V.per,today()).s){ V.ref=n; V.all=false; render(); } },
+  cut(el){ const c=el.dataset.cat; S.cortavel[c]=!isCut(c); save(); render(); },
+  delTx(el){ S.tx=S.tx.filter(t=>t.id!==el.dataset.id); save(); render(); },
+  delW(el){ S.workouts=S.workouts.filter(t=>t.id!==el.dataset.id); save(); render(); },
+  delGoal(el){ if(!confirm('Apagar este objetivo?')) return; S.goals=S.goals.filter(g=>g.id!==el.dataset.id); save(); render(); },
+  delBook(el){ if(!confirm('Apagar este livro e as páginas registradas dele?')) return;
+    S.books=S.books.filter(b=>b.id!==el.dataset.id); S.reads=S.reads.filter(r=>r.book!==el.dataset.id); save(); render(); },
+  showAll(){ V.all=true; render(); },
+  impFin(){ $('#file-fin').value=''; $('#file-fin').click(); },
+  undoImp(){ const ids=new Set(S.lastImport); S.tx=S.tx.filter(t=>!ids.has(t.id)); S.lastImport=[]; save(); toast('Importação desfeita.'); render(); },
+  expBkp(){ try{ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([backupText()],{type:'application/json'}));
+      a.download='dia-a-dia-'+today()+'.json'; document.body.appendChild(a); a.click(); a.remove(); }catch(e){ toast('Não deu para baixar. Use Copiar texto.'); } },
+  copyBkp(){ const t=backupText();
+    if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(()=>toast('Backup copiado.'),()=>toast('Não consegui copiar.'));
+    else toast('Seu navegador não permite copiar. Use Exportar arquivo.'); },
+  impBkp(){ $('#file-bkp').value=''; $('#file-bkp').click(); }
+};
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-act]'); if(!el) return;
+  const f=ACT[el.dataset.act]; if(f) f(el);
+});
+document.addEventListener('change',e=>{
+  const el=e.target.closest('[data-chg]'); if(!el) return;
+  const k=el.dataset.chg;
+  if(k==='sinais'){ S.sinais=el.value; save(); }
+  else if(k==='metaS'||k==='metaM'){ const v=parseMoney(el.value); S[k==='metaS'?'metaSemanal':'metaMensal']=isNaN(v)||v<0?0:v; save(); toast('Meta salva.'); }
+  else if(k==='limite'){ const v=parseMoney(el.value); if(isNaN(v)||v<=0) delete S.limites[el.dataset.cat]; else S.limites[el.dataset.cat]=v; save(); toast('Limite salvo.'); }
+  else if(k==='tmeta'){ S.treinoMeta=parseInt(el.value,10)||3; save(); render(); }
+  else if(k==='lmeta'){ S.leituraMeta=Math.max(1,parseInt(el.value,10)||20); save(); render(); }
+  else if(k==='cat'){
+    const t=S.tx.find(x=>x.id===el.dataset.id); if(!t) return;
+    t.cat=el.value;
+    if(t.type==='out'){ const key=mkey(t.desc); S.catMap[key]=el.value;
+      let n=0; S.tx.forEach(x=>{ if(x.type==='out'&&mkey(x.desc)===key&&x.cat!==el.value){x.cat=el.value;n++;} });
+      toast('Lembrei: "'+key+'" é '+el.value+(n?' ('+n+' outros ajustados)':'')+'.'); }
+    save(); render();
+  }
+});
+$('#file-fin').addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f) return;
+  readFile(f,text=>{
+    const ofx=/<STMTTRN>/i.test(text);
+    const rows=ofx?parseOFX(text):parseCSVStatement(text);
+    if(!rows.length){ toast('Não encontrei lançamentos nesse arquivo.'); return; }
+    importRows(rows,ofx);
+  });
+});
+$('#file-bkp').addEventListener('change',e=>{
+  const f=e.target.files[0]; if(!f) return;
+  readFile(f,text=>{
+    try{ const o=JSON.parse(text); if(!o||!Array.isArray(o.tx)) throw new Error('x');
+      S=Object.assign(blank(),o); save(); toast('Backup restaurado.'); render(); }
+    catch(err){ toast('Esse arquivo não é um backup válido.'); }
+  });
+});
+load(); render();
+})();
+</script>
+</body>
+</html>
