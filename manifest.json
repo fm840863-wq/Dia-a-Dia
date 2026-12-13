@@ -1,0 +1,16 @@
+{
+  "name": "Dia a Dia",
+  "short_name": "Dia a Dia",
+  "description": "Acompanhe finanças, treinos, leitura e metas no seu dia a dia.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#07090B",
+  "theme_color": "#07090B",
+  "lang": "pt-BR",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
